@@ -72,6 +72,7 @@ class RemoteStationSource(private val api: RemoteStationApi) : StationSource {
         }.catch { emit(emptyList()) }
 
     override suspend fun getStations(): List<Station> = api.getStations()
+    override suspend fun getCachedStations(): List<Station> = api.cachedStations()
 }
 
 /* ============================================================================
@@ -114,6 +115,7 @@ class StationRepositoryImpl(
     override suspend fun getStation(id: String): Station? =
         userSource.getStations().firstOrNull { it.id == id }
             ?: staticSource.getStations().firstOrNull { it.id == id }
+            ?: getCachedOnce().firstOrNull { it.id == id }
             ?: getAllOnce().firstOrNull { it.id == id }
 
     override suspend fun getAllOnce(): List<Station> {
@@ -123,6 +125,11 @@ class StationRepositoryImpl(
         val favorites = db.favoriteDao().getAllOnce()
         return merge(user + remote + static, favorites)
     }
+
+    override suspend fun getCachedOnce(): List<Station> = merge(
+        userSource.getStations() + remoteSource.getCachedStations() + staticSource.getStations(),
+        db.favoriteDao().getAllOnce(),
+    )
 
     private fun merge(stations: List<Station>, favorites: List<FavoriteEntity>): List<Station> {
         val byId = favorites.associateBy { it.stationId }

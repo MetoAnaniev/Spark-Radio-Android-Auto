@@ -29,7 +29,7 @@ class AppContainer(context: Context) {
         StationRepositoryImpl(
             staticSource = StaticStationSource(),
             userSource = UserStationSource(db),
-            remoteSource = RemoteStationSource(RemoteStationApi.RadioBrowser()),
+            remoteSource = RemoteStationSource(RemoteStationApi.RadioBrowser(context = appContext)),
             db = db,
         )
     }

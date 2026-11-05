@@ -1,5 +1,6 @@
 package com.sparklab.radio.data.remote
 
+import android.content.Context
 import com.sparklab.radio.domain.model.Genre
 import com.sparklab.radio.domain.model.Station
 import kotlinx.coroutines.CancellationException
@@ -28,6 +29,7 @@ import java.util.concurrent.TimeUnit
 interface RemoteStationApi {
     suspend fun getStations(genre: Genre? = null): List<Station>
     suspend fun createStation(station: Station): Station
+    suspend fun cachedStations(): List<Station> = emptyList()
 
     /** Offline fallback, useful in tests. */
     class Mock : RemoteStationApi {
@@ -39,17 +41,30 @@ interface RemoteStationApi {
     }
 
     class RadioBrowser(
+        context: Context? = null,
         private val mirrors: List<String> = listOf(
             "https://de1.api.radio-browser.info",
             "https://de2.api.radio-browser.info",
         ),
         private val client: OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
+            .callTimeout(15, TimeUnit.SECONDS)
             .build(),
     ) : RemoteStationApi {
 
         private val catalogMutex = Mutex()
+        private val diskCache = context?.applicationContext
+            ?.getSharedPreferences("radio_directory_cache", Context.MODE_PRIVATE)
+
+        override suspend fun cachedStations(): List<Station> = withContext(Dispatchers.IO) {
+            cachedStations.ifEmpty {
+                listOf("BG", "GR", "world").flatMap { key ->
+                    runCatching { parseStations(diskCache?.getString(key, "[]") ?: "[]") }
+                        .getOrDefault(emptyList())
+                }.distinctBy { it.id }
+            }
+        }
 
         @Volatile
         private var cachedStations: List<Station> = emptyList()
@@ -129,7 +144,12 @@ interface RemoteStationApi {
 
             return client.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) error("Radio Browser HTTP ${response.code}")
-                parseStations(response.body?.string().orEmpty())
+                val json = response.body?.string().orEmpty()
+                val stations = parseStations(json)
+                if (stations.isNotEmpty()) {
+                    diskCache?.edit()?.putString(countryCode ?: "world", json)?.apply()
+                }
+                stations
             }
         }
 

@@ -21,6 +21,7 @@ interface StationSource {
 
     /** One-shot fetch — used by the Android Auto browse tree and refresh actions. */
     suspend fun getStations(): List<Station>
+    suspend fun getCachedStations(): List<Station> = getStations()
 }
 
 /** Full-featured catalog repository used by the presentation & playback layers. */
@@ -41,6 +42,7 @@ interface StationRepository {
     suspend fun getStation(id: String): Station?
 
     suspend fun getAllOnce(): List<Station>
+    suspend fun getCachedOnce(): List<Station>
 
     /** Insert or update a user-created station. Returns the id. */
     suspend fun upsertUserStation(station: Station): String

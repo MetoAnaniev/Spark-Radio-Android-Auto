@@ -39,6 +39,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.CoroutineScope as KCScope
 import okhttp3.OkHttpClient
 
@@ -78,6 +81,8 @@ class RadioMediaService : MediaLibraryService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var isCarAutoStartLoading = false
     private val browseQueues = mutableMapOf<String, List<MediaItem>>()
+    private var catalogRefresh: Job? = null
+    private var catalogRefreshAttempted = false
 
     private val container by lazy { (application as RadioApp).container }
     private val repo by lazy { container.stationRepository }
@@ -135,6 +140,60 @@ class RadioMediaService : MediaLibraryService() {
             ))
             .setId("radiospark_session")
             .build()
+
+        // Expose a paused, locally restored item even when the phone UI never ran.
+        scope.launch {
+            val restored = buildResumption()
+            if (player.mediaItemCount == 0 && restored.mediaItems.isNotEmpty()) {
+                player.setMediaItems(restored.mediaItems, restored.startIndex, C.TIME_UNSET)
+            }
+        }
+    }
+
+    private fun refreshCarCatalog() {
+        if (catalogRefreshAttempted || catalogRefresh?.isActive == true) return
+        catalogRefreshAttempted = true
+        catalogRefresh = scope.launch {
+            try {
+                repo.getAllOnce()
+                val session = mediaSession ?: return@launch
+                val parents = listOf(ID_ALL, ID_FAVORITES, ID_MY, ID_COUNTRIES, ID_GENRES) +
+                    browseParents.toList()
+                val stations = carStations()
+                parents.distinct().forEach { parent ->
+                    val count = when {
+                        parent == ID_ALL -> stations.size
+                        parent == ID_FAVORITES -> stations.count { it.isFavorite }
+                        parent == ID_MY -> stations.count { it.isUserEditable }
+                        parent == ID_COUNTRIES -> stations.map { it.country ?: "International" }.distinct().size
+                        parent == ID_GENRES -> Genre.entries.size
+                        parent == ID_ROOT -> rootCategories().size
+                        parent.startsWith(PREFIX_COUNTRY) -> stations.count {
+                            (it.country ?: "International").equals(parent.removePrefix(PREFIX_COUNTRY), true)
+                        }
+                        parent.startsWith(PREFIX_GENRE) -> stations.count {
+                            it.genre == Genre.fromKey(parent.removePrefix(PREFIX_GENRE))
+                        }
+                        else -> 0
+                    }
+                    session.notifyChildrenChanged(parent, count, null)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                catalogRefreshAttempted = false
+                Log.w("RadioMediaService", "Directory refresh deferred; local stations remain available", error)
+            }
+        }
+    }
+
+    private val browseParents = mutableSetOf<String>()
+
+    private suspend fun carStations(): List<Station> {
+        val cached = repo.getCachedOnce()
+        val saved = settingsRepo.playbackQueue()
+        val last = settingsRepo.lastStation()
+        return (cached + saved + listOfNotNull(last)).distinctBy { it.id }
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? = mediaSession
@@ -232,6 +291,17 @@ class RadioMediaService : MediaLibraryService() {
             return Futures.immediateFuture(LibraryResult.ofItem(root, params))
         }
 
+        override fun onSubscribe(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            parentId: String,
+            params: MediaLibraryService.LibraryParams?,
+        ): ListenableFuture<LibraryResult<Void>> {
+            browseParents.add(parentId)
+            refreshCarCatalog()
+            return Futures.immediateFuture(LibraryResult.ofVoid())
+        }
+
         /** Children of any browsable node. */
         override fun onGetChildren(
             session: MediaLibrarySession,
@@ -242,23 +312,30 @@ class RadioMediaService : MediaLibraryService() {
             params: MediaLibraryService.LibraryParams?,
         ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
             return scope.guavaFuture {
+                browseParents.add(parentId)
+                if (parentId != ID_RECENT) refreshCarCatalog()
                 val children: List<MediaItem> = when {
-                    parentId == ID_RECENT -> listOfNotNull(settingsRepo.lastStation()?.toMediaItem())
+                    parentId == ID_RECENT -> listOf(
+                        (settingsRepo.lastStation() ?: DefaultStations.all.first()).toMediaItem(),
+                    )
                     parentId == ID_ROOT -> rootCategories()
-                    parentId == ID_FAVORITES -> repo.getAllOnce().filter { it.isFavorite }.map { it.toBrowsableMediaItem() }
-                    parentId == ID_ALL -> repo.getAllOnce().map { it.toBrowsableMediaItem() }
-                    parentId == ID_MY -> repo.getAllOnce().filter { it.isUserEditable }.map { it.toBrowsableMediaItem() }
+                    parentId == ID_FAVORITES -> carStations().filter { it.isFavorite }
+                        .sortedWith(compareBy<Station> { if (it.sortOrder > 0) it.sortOrder else Int.MAX_VALUE }
+                            .thenByDescending { it.lastPlayedAt })
+                        .map { it.toBrowsableMediaItem() }
+                    parentId == ID_ALL -> carStations().map { it.toBrowsableMediaItem() }
+                    parentId == ID_MY -> repo.observeUserStations().first().filter { it.isUserEditable }.map { it.toBrowsableMediaItem() }
                     parentId == ID_COUNTRIES -> countries()
                     parentId.startsWith(PREFIX_COUNTRY) -> {
                         val country = parentId.removePrefix(PREFIX_COUNTRY)
-                        repo.getAllOnce()
+                        carStations()
                             .filter { (it.country ?: "International").equals(country, ignoreCase = true) }
                             .map { it.toBrowsableMediaItem() }
                     }
                     parentId == ID_GENRES -> genres()
                     parentId.startsWith(PREFIX_GENRE) -> {
                         val genre = Genre.fromKey(parentId.removePrefix(PREFIX_GENRE))
-                        repo.getAllOnce().filter { it.genre == genre }.map { it.toBrowsableMediaItem() }
+                        carStations().filter { it.genre == genre }.map { it.toBrowsableMediaItem() }
                     }
                     else -> emptyList()
                 }
@@ -292,7 +369,7 @@ class RadioMediaService : MediaLibraryService() {
         ): ListenableFuture<LibraryResult<MediaItem>> = scope.guavaFuture {
             val item = settingsRepo.lastStation()?.takeIf { it.id == mediaId }?.toMediaItem()
                 ?: browseQueues[mediaId]?.firstOrNull { it.mediaId == mediaId }
-                ?: repo.getStation(mediaId)?.toMediaItem()
+                ?: carStations().firstOrNull { it.id == mediaId }?.toMediaItem()
             if (item != null) LibraryResult.ofItem(item, null)
             else LibraryResult.ofError(SessionError.ERROR_BAD_VALUE)
         }
@@ -334,6 +411,7 @@ class RadioMediaService : MediaLibraryService() {
                 item.takeIf { it.localConfiguration?.uri != null }
                     ?: browseQueues[item.mediaId]?.firstOrNull { it.mediaId == item.mediaId }
                     ?: settingsRepo.lastStation()?.takeIf { it.id == item.mediaId }?.toMediaItem()
+                    ?: settingsRepo.playbackQueue().firstOrNull { it.id == item.mediaId }?.toMediaItem()
                     ?: repo.getStation(item.mediaId)?.toMediaItem()
             }
 
@@ -362,7 +440,8 @@ class RadioMediaService : MediaLibraryService() {
 
     /* ────────────────────────── browse helpers ───────────────────────── */
 
-    private fun rootCategories(): List<MediaItem> = listOf(
+    private suspend fun rootCategories(): List<MediaItem> = listOf(
+        (settingsRepo.lastStation() ?: DefaultStations.all.first()).toMediaItem(),
         category(ID_FAVORITES, getString(R.string.favorites_title)),
         category(ID_ALL, getString(R.string.stations_title)),
         category(ID_MY, "My Stations"),
@@ -370,7 +449,7 @@ class RadioMediaService : MediaLibraryService() {
         category(ID_GENRES, getString(R.string.explore_title)),
     )
 
-    private suspend fun countries(): List<MediaItem> = repo.getAllOnce()
+    private suspend fun countries(): List<MediaItem> = carStations()
         .map { it.country ?: "International" }
         .distinct()
         .map { country -> category(PREFIX_COUNTRY + country, country) }
@@ -401,8 +480,10 @@ class RadioMediaService : MediaLibraryService() {
             return MediaSession.MediaItemsWithStartPosition(current, player.currentMediaItemIndex, C.TIME_UNSET)
         }
         // Restore locally, even after process death, with no directory/network dependency.
-        val saved = settingsRepo.playbackQueue()
-        val last = settingsRepo.lastStation() ?: saved.firstOrNull() ?: DefaultStations.all.first()
+        val (saved, last) = withContext(Dispatchers.IO) {
+            val saved = settingsRepo.playbackQueue()
+            saved to (settingsRepo.lastStation() ?: saved.firstOrNull() ?: DefaultStations.all.first())
+        }
         val queue = stationSwitchQueue(last, saved, DefaultStations.all).map { it.toMediaItem() }
         return MediaSession.MediaItemsWithStartPosition(
             queue, queue.indexOfFirst { it.mediaId == last.id }.coerceAtLeast(0), C.TIME_UNSET,
