@@ -26,6 +26,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
+import com.sparklab.radio.ui.components.rememberStationListState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
@@ -46,7 +48,7 @@ fun StationsScreen(
 ) {
     val all by vm.allStations.collectAsState()
     val playing by vm.playbackState.collectAsState()
-    var query by remember { mutableStateOf("") }
+    var query by rememberSaveable { mutableStateOf("") }
 
     val filtered = remember(all, query) {
         if (query.isBlank()) all
@@ -60,6 +62,11 @@ fun StationsScreen(
     val groupedByCountry = remember(filtered) {
         filtered.groupBy { it.country?.takeIf(String::isNotBlank) ?: "International" }
     }
+
+    val listKeys = groupedByCountry.flatMap { (country, stations) ->
+        listOf("country_$country") + stations.map { it.id }
+    }
+    val listState = rememberStationListState(listKeys, playing.current?.id, "stations")
 
     Scaffold(
         floatingActionButton = {
@@ -106,6 +113,7 @@ fun StationsScreen(
             Spacer(Modifier.height(12.dp))
 
             LazyColumn(
+                state = listState,
                 contentPadding = PaddingValues(bottom = if (isTelevision) 32.dp else 96.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {

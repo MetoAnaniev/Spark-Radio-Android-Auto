@@ -40,6 +40,7 @@ import androidx.compose.ui.unit.dp
 import com.sparklab.radio.domain.model.Station
 import com.sparklab.radio.ui.components.StationArtwork
 import com.sparklab.radio.ui.components.StationRow
+import com.sparklab.radio.ui.components.rememberStationListState
 import com.sparklab.radio.ui.viewmodel.RadioViewModel
 
 /** Favorites playlist with a persistent, remote-friendly rearrangement mode. */
@@ -49,6 +50,7 @@ fun FavoritesScreen(vm: RadioViewModel, isTelevision: Boolean = false, onEdit: (
     val playing by vm.playbackState.collectAsState()
     var isReordering by remember { mutableStateOf(false) }
     var draftOrder by remember { mutableStateOf<List<Station>>(emptyList()) }
+    val listState = rememberStationListState(favorites.map { it.id }, playing.current?.id, "favorites")
 
     LaunchedEffect(favorites, isReordering) {
         if (!isReordering) draftOrder = favorites
@@ -116,6 +118,7 @@ fun FavoritesScreen(vm: RadioViewModel, isTelevision: Boolean = false, onEdit: (
             }
         } else if (isReordering) {
             LazyColumn(
+                state = listState,
                 contentPadding = PaddingValues(bottom = if (isTelevision) 32.dp else 24.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -141,6 +144,7 @@ fun FavoritesScreen(vm: RadioViewModel, isTelevision: Boolean = false, onEdit: (
             }
         } else {
             LazyColumn(
+                state = listState,
                 contentPadding = PaddingValues(bottom = if (isTelevision) 32.dp else 24.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {

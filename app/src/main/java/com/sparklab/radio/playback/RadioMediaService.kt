@@ -85,6 +85,7 @@ class RadioMediaService : MediaLibraryService() {
     private val browseQueues = mutableMapOf<String, List<MediaItem>>()
     private var catalogRefresh: Job? = null
     private var catalogRefreshAttempted = false
+    private val deliveredIds = mutableMapOf<String, List<String>>()
 
     private val container by lazy { (application as RadioApp).container }
     private val repo by lazy { container.stationRepository }
@@ -161,9 +162,14 @@ class RadioMediaService : MediaLibraryService() {
                             if (from != target) player.moveMediaItem(from, target)
                         }
                     }
-                    browseQueues.clear()
                     previousIds = ids
-                    mediaSession?.notifyChildrenChanged(ID_FAVORITES, favorites.size, null)
+                    // A playback timestamp update must not reset the car's scroll position.
+                    val delivered = deliveredIds[ID_FAVORITES]
+                    if (delivered != null && delivered != ids) {
+                        browseQueues.clear()
+                        deliveredIds[ID_FAVORITES] = ids
+                        mediaSession?.notifyChildrenChanged(ID_FAVORITES, favorites.size, null)
+                    }
                 }
         }
 
@@ -183,8 +189,8 @@ class RadioMediaService : MediaLibraryService() {
             try {
                 repo.getAllOnce()
                 val session = mediaSession ?: return@launch
-                val parents = listOf(ID_ALL, ID_FAVORITES, ID_MY, ID_COUNTRIES, ID_GENRES) +
-                    browseParents.toList()
+                // Only refresh loaded lists whose contents actually changed.
+                val parents = deliveredIds.keys.toList()
                 val stations = carStations()
                 parents.distinct().forEach { parent ->
                     val count = when {
@@ -202,7 +208,23 @@ class RadioMediaService : MediaLibraryService() {
                         }
                         else -> 0
                     }
-                    session.notifyChildrenChanged(parent, count, null)
+                    val nextIds = when {
+                        parent == ID_ALL -> stations.map { it.id }
+                        parent == ID_FAVORITES -> repo.getFavoritesOnce().map { it.id }
+                        parent == ID_MY -> stations.filter { it.isUserEditable }.map { it.id }
+                        parent == ID_COUNTRIES -> stations.map { PREFIX_COUNTRY + (it.country ?: "International") }.distinct()
+                        parent.startsWith(PREFIX_COUNTRY) -> stations.filter {
+                            (it.country ?: "International").equals(parent.removePrefix(PREFIX_COUNTRY), true)
+                        }.map { it.id }
+                        parent.startsWith(PREFIX_GENRE) -> stations.filter {
+                            it.genre == Genre.fromKey(parent.removePrefix(PREFIX_GENRE))
+                        }.map { it.id }
+                        else -> deliveredIds[parent].orEmpty()
+                    }
+                    if (deliveredIds[parent] != nextIds) {
+                        deliveredIds[parent] = nextIds
+                        session.notifyChildrenChanged(parent, count, null)
+                    }
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -362,6 +384,7 @@ class RadioMediaService : MediaLibraryService() {
                     }
                     else -> emptyList()
                 }
+                deliveredIds[parentId] = children.map { it.mediaId }
                 if (parentId != ID_RECENT && children.any { it.mediaMetadata.isPlayable == true }) {
                     val playable = children.filter { it.mediaMetadata.isPlayable == true }
                     playable.forEach { browseQueues[it.mediaId] = playable }

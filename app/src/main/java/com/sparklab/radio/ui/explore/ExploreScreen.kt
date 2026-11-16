@@ -44,6 +44,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
 import com.sparklab.radio.domain.model.Genre
 import com.sparklab.radio.ui.components.StationRow
+import com.sparklab.radio.ui.components.rememberStationListState
 import com.sparklab.radio.ui.viewmodel.RadioViewModel
 
 /** Explore — a grid of genre tiles. Tapping opens the filtered stations list. */
@@ -159,6 +160,7 @@ fun GenreStationsScreen(
     val byGenre by vm.stationsByGenre.collectAsState()
     val playing by vm.playbackState.collectAsState()
     val stations = byGenre[genre].orEmpty()
+    val listState = rememberStationListState(stations.map { it.id }, playing.current?.id, "genre_${genre.key}")
 
     Column(
         modifier = Modifier
@@ -198,6 +200,7 @@ fun GenreStationsScreen(
 
         Spacer(Modifier.height(8.dp))
         LazyColumn(
+            state = listState,
             contentPadding = PaddingValues(bottom = if (isTelevision) 32.dp else 96.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
