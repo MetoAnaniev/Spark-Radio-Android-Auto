@@ -49,6 +49,14 @@ fun stationSwitchQueue(selected: Station, saved: List<Station>, fallback: List<S
         .distinctBy { it.id }
 }
 
+/** Single ordering rule shared by the phone, car browser and favorites play queue. */
+fun orderedFavorites(stations: List<Station>): List<Station> = stations
+    .filter { it.isFavorite }
+    .distinctBy { it.id }
+    .sortedWith(compareBy<Station> { if (it.sortOrder > 0) it.sortOrder else Int.MAX_VALUE }
+        .thenByDescending { it.lastPlayedAt }
+        .thenBy { it.id })
+
 /** Toggles favorite on a station. */
 class ToggleFavorite(private val repo: StationRepository) {
     suspend operator fun invoke(station: Station) =

@@ -42,6 +42,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.distinctUntilChangedBy
+import com.sparklab.radio.domain.usecase.orderedFavorites
 import kotlinx.coroutines.CoroutineScope as KCScope
 import okhttp3.OkHttpClient
 
@@ -141,6 +143,30 @@ class RadioMediaService : MediaLibraryService() {
             .setId("radiospark_session")
             .build()
 
+        // Auto caches browse results. Invalidate them even when only order changes.
+        scope.launch {
+            var previousIds: List<String>? = null
+            repo.observeCachedFavorites()
+                .distinctUntilChangedBy { list -> list.map { Triple(it.id, it.sortOrder, it.streamUrl) } }
+                .collect { favorites ->
+                    val ids = favorites.map { it.id }
+                    val old = previousIds
+                    val queueIds = (0 until player.mediaItemCount).map { player.getMediaItemAt(it).mediaId }
+                    // Reorder in place: do not restart or interrupt the playing stream.
+                    if (!old.isNullOrEmpty() && queueIds.size == old.size &&
+                        queueIds.toSet() == old.toSet() && ids.toSet() == old.toSet()
+                    ) {
+                        ids.forEachIndexed { target, id ->
+                            val from = (0 until player.mediaItemCount).first { player.getMediaItemAt(it).mediaId == id }
+                            if (from != target) player.moveMediaItem(from, target)
+                        }
+                    }
+                    browseQueues.clear()
+                    previousIds = ids
+                    mediaSession?.notifyChildrenChanged(ID_FAVORITES, favorites.size, null)
+                }
+        }
+
         // Expose a paused, locally restored item even when the phone UI never ran.
         scope.launch {
             val restored = buildResumption()
@@ -163,7 +189,7 @@ class RadioMediaService : MediaLibraryService() {
                 parents.distinct().forEach { parent ->
                     val count = when {
                         parent == ID_ALL -> stations.size
-                        parent == ID_FAVORITES -> stations.count { it.isFavorite }
+                        parent == ID_FAVORITES -> repo.getFavoritesOnce().size
                         parent == ID_MY -> stations.count { it.isUserEditable }
                         parent == ID_COUNTRIES -> stations.map { it.country ?: "International" }.distinct().size
                         parent == ID_GENRES -> Genre.entries.size
@@ -319,10 +345,7 @@ class RadioMediaService : MediaLibraryService() {
                         (settingsRepo.lastStation() ?: DefaultStations.all.first()).toMediaItem(),
                     )
                     parentId == ID_ROOT -> rootCategories()
-                    parentId == ID_FAVORITES -> carStations().filter { it.isFavorite }
-                        .sortedWith(compareBy<Station> { if (it.sortOrder > 0) it.sortOrder else Int.MAX_VALUE }
-                            .thenByDescending { it.lastPlayedAt })
-                        .map { it.toBrowsableMediaItem() }
+                    parentId == ID_FAVORITES -> repo.getFavoritesOnce().map { it.toBrowsableMediaItem() }
                     parentId == ID_ALL -> carStations().map { it.toBrowsableMediaItem() }
                     parentId == ID_MY -> repo.observeUserStations().first().filter { it.isUserEditable }.map { it.toBrowsableMediaItem() }
                     parentId == ID_COUNTRIES -> countries()
@@ -340,7 +363,8 @@ class RadioMediaService : MediaLibraryService() {
                     else -> emptyList()
                 }
                 if (parentId != ID_RECENT && children.any { it.mediaMetadata.isPlayable == true }) {
-                    children.forEach { browseQueues[it.mediaId] = children }
+                    val playable = children.filter { it.mediaMetadata.isPlayable == true }
+                    playable.forEach { browseQueues[it.mediaId] = playable }
                 }
                 val start = (page.toLong().coerceAtLeast(0) * pageSize.coerceAtLeast(0))
                     .coerceAtMost(children.size.toLong()).toInt()
@@ -395,7 +419,12 @@ class RadioMediaService : MediaLibraryService() {
             val selectedId = mediaItems.getOrNull(startIndex.takeIf { it >= 0 } ?: 0)?.mediaId
             val queue = if (playableItems.size == 1) {
                 val selected = playableItems.first()
-                browseQueues[selected.mediaId]
+                val favorites = repo.getFavoritesOnce()
+                val browsed = browseQueues[selected.mediaId]
+                if (favorites.any { it.id == selected.mediaId } &&
+                    (browsed == null || browsed.map { it.mediaId }.toSet() == favorites.map { it.id }.toSet())
+                ) favorites.map { it.toMediaItem() }
+                else browsed
                     ?: stationSwitchQueue(selected.toStation(), settingsRepo.playbackQueue(), DefaultStations.all)
                         .map { it.toMediaItem() }
             } else playableItems
@@ -484,7 +513,11 @@ class RadioMediaService : MediaLibraryService() {
             val saved = settingsRepo.playbackQueue()
             saved to (settingsRepo.lastStation() ?: saved.firstOrNull() ?: DefaultStations.all.first())
         }
-        val queue = stationSwitchQueue(last, saved, DefaultStations.all).map { it.toMediaItem() }
+        val favorites = repo.getFavoritesOnce()
+        val restored = if (saved.isNotEmpty() && saved.map { it.id }.toSet() == favorites.map { it.id }.toSet()) {
+            orderedFavorites(favorites)
+        } else saved
+        val queue = stationSwitchQueue(last, restored, DefaultStations.all).map { it.toMediaItem() }
         return MediaSession.MediaItemsWithStartPosition(
             queue, queue.indexOfFirst { it.mediaId == last.id }.coerceAtLeast(0), C.TIME_UNSET,
         )

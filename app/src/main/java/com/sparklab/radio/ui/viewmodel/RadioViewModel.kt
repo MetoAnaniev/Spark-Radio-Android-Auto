@@ -15,6 +15,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * ViewModel shared by the main screens. Exposes catalog + playback state and
@@ -66,8 +68,11 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { stationRepo.setFavorite(station, !station.isFavorite) }
     }
 
+    private val reorderMutex = Mutex()
+
     fun reorderFavorites(stationIds: List<String>) {
-        viewModelScope.launch { stationRepo.reorderFavorites(stationIds) }
+        // Rapid arrow taps must commit in order, not race older arrangements.
+        viewModelScope.launch { reorderMutex.withLock { stationRepo.reorderFavorites(stationIds) } }
     }
 
     fun saveStation(station: Station, onDone: () -> Unit) {

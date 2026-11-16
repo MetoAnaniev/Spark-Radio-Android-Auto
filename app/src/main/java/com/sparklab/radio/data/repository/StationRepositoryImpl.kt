@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import com.sparklab.radio.domain.usecase.orderedFavorites
 import java.util.UUID
 
 /** Keep every personal entry/favorite visible while collapsing duplicate directory names. */
@@ -99,16 +100,16 @@ class StationRepositoryImpl(
     override fun observeByGenre(genre: Genre): Flow<List<Station>> =
         observeAll().map { all -> all.filter { it.genre == genre } }
 
-    override fun observeFavorites(): Flow<List<Station>> =
-        combine(observeAll(), db.favoriteDao().observeFavorites()) { all, favs ->
-            val ids = favs.map { it.stationId }.toSet()
-            all.filter { it.id in ids }
-                .sortedWith(
-                    compareBy<Station> {
-                        if (it.sortOrder > 0) it.sortOrder else Int.MAX_VALUE
-                    }.thenByDescending { it.lastPlayedAt },
-                )
+    override fun observeFavorites(): Flow<List<Station>> = observeAll().map(::orderedFavorites)
+
+    override fun observeCachedFavorites(): Flow<List<Station>> =
+        combine(userSource.observeStations(), db.favoriteDao().observeAll()) { user, favorites ->
+            orderedFavorites(merge(
+                user + remoteSource.getCachedStations() + staticSource.getStations(), favorites,
+            ))
         }
+
+    override suspend fun getFavoritesOnce(): List<Station> = orderedFavorites(getCachedOnce())
 
     override fun observeUserStations(): Flow<List<Station>> = userSource.observeStations()
 

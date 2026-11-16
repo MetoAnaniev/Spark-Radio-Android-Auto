@@ -35,6 +35,9 @@ interface StationRepository {
 
     /** Stations the user marked as favorite, ordered manually then by last played. */
     fun observeFavorites(): Flow<List<Station>>
+    /** Local-only favorites stream: observing car changes must not fetch the directory. */
+    fun observeCachedFavorites(): Flow<List<Station>>
+    suspend fun getFavoritesOnce(): List<Station>
 
     /** Stations the user created (editable). */
     fun observeUserStations(): Flow<List<Station>>
